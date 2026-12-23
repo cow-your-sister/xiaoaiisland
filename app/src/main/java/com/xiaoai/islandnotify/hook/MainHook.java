@@ -51,6 +51,7 @@ public class MainHook {
     private static final String ACTION_MANUAL_SKIP_CLASS = "com.xiaoai.islandnotify.MANUAL_SKIP_CLASS";
     /** 每日 00:01 跨日重调广播 Action（链式保证次日课程 alarm 不丢失） */
     private static final String ACTION_RESCHEDULE_DAILY = "com.xiaoai.islandnotify.ACTION_RESCHEDULE_DAILY";
+    private static final String ACTION_MANUAL_WAKEUP_TEST = MainActivity.ACTION_MANUAL_WAKEUP_TEST;
     /** WakeUp 数据源同步到超级小爱进程 */
     private static final String ACTION_WAKEUP_COURSE_SYNC = WakeupHook.ACTION_WAKEUP_COURSE_SYNC;
     /** 拾光数据源同步到超级小爱进程 */
@@ -360,6 +361,7 @@ public class MainHook {
                 filter.addAction(ACTION_NOTIF_CANCEL);
                 filter.addAction(ACTION_WAKEUP_COURSE_SYNC);
                 filter.addAction(ACTION_SHIGUANG_COURSE_SYNC);
+                filter.addAction(ACTION_MANUAL_WAKEUP_TEST);
                 BroadcastReceiver receiver = new BroadcastReceiver() {
                     @Override
                     public void onReceive(Context context, Intent intent) {
@@ -721,6 +723,12 @@ public class MainHook {
      */
     private boolean dispatchSimpleAction(Context context, Intent intent, String action) {
         if (action == null) return true;
+        if (ACTION_MANUAL_WAKEUP_TEST.equals(action)) {
+            String targetDate = intent.getStringExtra("target_date");
+            XposedBridge.log(TAG + ": 收到手动叫醒测试请求，参照日期=" + targetDate);
+            scheduleManualWakeupAlarms(context, targetDate);
+            return true;
+        }
         if (ACTION_DO_MUTE.equals(action)) {
             int automationAlarmId = intent.getIntExtra("automation_alarm_id", -1);
             if (isAutomationSkippedToday(context, automationAlarmId)) {
@@ -1761,28 +1769,66 @@ public class MainHook {
      * 所有课程解析、判断是否有课、决定时间的逻辑全部由 DeskClockHook 在 deskclock 进程内完成。
      */
     private void scheduleTodayWakeupAlarms(Context ctx) {
+        scheduleWakeupAlarms(ctx, null, false);
+    }
+
+    private void scheduleManualWakeupAlarms(Context ctx, String targetDate) {
+        scheduleWakeupAlarms(ctx, targetDate, true);
+    }
+
+    private void scheduleWakeupAlarms(Context ctx, String targetDate, boolean manualTest) {
         if (!sWakeupMorningEnabled && !sWakeupAfternoonEnabled) {
-            sendClearClockAlarms(ctx);
+            if (manualTest) {
+                XposedBridge.log(TAG + ": 手动叫醒测试跳过：上午和下午叫醒均未启用");
+            } else {
+                sendClearClockAlarms(ctx);
+            }
             return;
         }
         try {
             // ── 节假日 / 调休检查（与课前提醒逻辑一致）──
             java.text.SimpleDateFormat dateFmt =
                     new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
-            String todayDateStr = dateFmt.format(new java.util.Date());
-            if (HolidayManager.isHoliday(ctx, todayDateStr)) {
-                XposedBridge.log(TAG + ": 叫醒：今日 " + todayDateStr + " 为节假日，清除叫醒闹钟");
-                sendClearClockAlarms(ctx);
+            dateFmt.setLenient(false);
+            String effectiveDate = manualTest ? targetDate : dateFmt.format(new java.util.Date());
+            if (manualTest) {
+                java.util.Date parsedDate = dateFmt.parse(effectiveDate);
+                if (parsedDate == null || !effectiveDate.equals(dateFmt.format(parsedDate))) {
+                    throw new java.text.ParseException("Invalid target date: " + effectiveDate, 0);
+                }
+            }
+            if (HolidayManager.isHoliday(ctx, effectiveDate)) {
+                XposedBridge.log(TAG + ": 叫醒：" + effectiveDate + " 为节假日，"
+                        + (manualTest ? "手动测试不创建闹钟" : "清除叫醒闹钟"));
+                if (!manualTest) sendClearClockAlarms(ctx);
                 return;
             }
-            HolidayManager.HolidayEntry workSwap = HolidayManager.getWorkSwap(ctx, todayDateStr);
+            HolidayManager.HolidayEntry workSwap = HolidayManager.getWorkSwap(ctx, effectiveDate);
 
             SharedPreferences sourcePrefs = getConfigPrefs(ctx);
             String beanJson = readActiveCourseBeanJson(ctx, sourcePrefs);
             if (beanJson == null || beanJson.isEmpty()) {
-                sendClearClockAlarms(ctx);
+                if (manualTest) {
+                    XposedBridge.log(TAG + ": 手动叫醒测试跳过：课程数据为空");
+                } else {
+                    sendClearClockAlarms(ctx);
+                }
                 return;
             }
+            int manualDayValue = 0;
+            int manualWeekValue = 0;
+            if (manualTest) {
+                java.util.Calendar targetCalendar = parseIsoDateCalendar(effectiveDate);
+                int dayOfWeek = targetCalendar.get(java.util.Calendar.DAY_OF_WEEK);
+                manualDayValue = dayOfWeek == java.util.Calendar.SUNDAY ? 7 : dayOfWeek - 1;
+                manualWeekValue = computeWeekForDate(beanJson, effectiveDate);
+                if (workSwap != null && workSwap.followWeek > 0 && workSwap.followWeekday > 0) {
+                    manualDayValue = workSwap.followWeekday;
+                    manualWeekValue = workSwap.followWeek;
+                }
+            }
+            final int manualDay = manualDayValue;
+            final int manualWeek = manualWeekValue;
 
             // ── 解决进程未启动问题 ──
             // 1. Tickle：通过查询 ContentProvider 迫使 deskclock 进程启动
@@ -1802,8 +1848,15 @@ public class MainHook {
                     schedIntent.putExtra("alarm_vibrate",
                             readConfigBool(prefs, KEY_WAKEUP_ALARM_VIBRATE,
                                     ConfigDefaults.WAKEUP_ALARM_VIBRATE));
+                    if (manualTest) {
+                        schedIntent.putExtra("manual_test", true);
+                        schedIntent.putExtra("manual_target_date", effectiveDate);
+                        schedIntent.putExtra("today_day_override", manualDay);
+                        schedIntent.putExtra("current_week_override", manualWeek);
+                    }
                     // 调休工作日：传入覆盖的 todayDay / currentWeek，供 DeskClockHook 使用
-                    if (workSwap != null && workSwap.followWeek > 0 && workSwap.followWeekday > 0) {
+                    if (!manualTest && workSwap != null
+                            && workSwap.followWeek > 0 && workSwap.followWeekday > 0) {
                         schedIntent.putExtra("today_day_override",    workSwap.followWeekday);
                         schedIntent.putExtra("current_week_override", workSwap.followWeek);
                     }
@@ -1829,6 +1882,67 @@ public class MainHook {
         } catch (Throwable e) {
             XposedBridge.log(TAG + ": scheduleTodayWakeupAlarms 失败 → " + e.getMessage());
         }
+    }
+
+    private java.util.Calendar parseIsoDateCalendar(String date) throws java.text.ParseException {
+        java.text.SimpleDateFormat dateFormat =
+                new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+        dateFormat.setLenient(false);
+        dateFormat.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        java.util.Date parsedDate = dateFormat.parse(date);
+        if (parsedDate == null || !date.equals(dateFormat.format(parsedDate))) {
+            throw new java.text.ParseException("Invalid date: " + date, 0);
+        }
+        java.util.Calendar calendar = java.util.Calendar.getInstance(
+                java.util.TimeZone.getTimeZone("UTC"), java.util.Locale.US);
+        calendar.setTime(parsedDate);
+        clearDateCalendarTime(calendar);
+        return calendar;
+    }
+
+    private int computeWeekForDate(String beanJson, String targetDate) throws Exception {
+        org.json.JSONObject setting = new org.json.JSONObject(beanJson)
+                .getJSONObject("data")
+                .getJSONObject("setting");
+        int fallbackWeek = setting.optInt("presentWeek", 0);
+        boolean sundayFirst = setting.optBoolean("sundayFirst", false);
+        int weekStartDay = sundayFirst
+                ? java.util.Calendar.SUNDAY
+                : java.util.Calendar.MONDAY;
+        java.util.Calendar target = parseIsoDateCalendar(targetDate);
+        String startDate = setting.optString("startDate", "");
+        if (!startDate.isEmpty()) {
+            try {
+                java.util.Calendar start = parseIsoDateCalendar(startDate);
+                alignDateCalendarToWeekStart(start, weekStartDay);
+                alignDateCalendarToWeekStart(target, weekStartDay);
+                long days = (target.getTimeInMillis() - start.getTimeInMillis()) / 86_400_000L;
+                return (int) Math.floorDiv(days, 7L) + 1;
+            } catch (java.text.ParseException e) {
+                XposedBridge.log(TAG + ": 学期开始日期无效，按当前周推算手动测试周次 → " + e.getMessage());
+            }
+        }
+
+        java.util.Calendar today = java.util.Calendar.getInstance(
+                java.util.TimeZone.getTimeZone("UTC"), java.util.Locale.US);
+        clearDateCalendarTime(today);
+        alignDateCalendarToWeekStart(today, weekStartDay);
+        alignDateCalendarToWeekStart(target, weekStartDay);
+        long days = (target.getTimeInMillis() - today.getTimeInMillis()) / 86_400_000L;
+        return fallbackWeek + (int) Math.floorDiv(days, 7L);
+    }
+
+    private void alignDateCalendarToWeekStart(java.util.Calendar calendar, int weekStartDay) {
+        int offset = calendar.get(java.util.Calendar.DAY_OF_WEEK) - weekStartDay;
+        if (offset < 0) offset += 7;
+        calendar.add(java.util.Calendar.DAY_OF_MONTH, -offset);
+    }
+
+    private void clearDateCalendarTime(java.util.Calendar calendar) {
+        calendar.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        calendar.set(java.util.Calendar.MINUTE, 0);
+        calendar.set(java.util.Calendar.SECOND, 0);
+        calendar.set(java.util.Calendar.MILLISECOND, 0);
     }
 
     /** 通过查询 ContentProvider 迫使 deskclock 进程拉起 */

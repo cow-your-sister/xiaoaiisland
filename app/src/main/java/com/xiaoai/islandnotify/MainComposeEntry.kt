@@ -2107,6 +2107,8 @@ private fun SectionEditor(
 
 @Composable
 private fun WakeupCard(activity: MainActivity, state: SettingsComposeState) {
+    var showManualTestDatePicker by remember { mutableStateOf(false) }
+    var manualTestDate by remember { mutableStateOf("") }
     val morningBoundary = (state.wakeupMorningLastSec.toIntOrNull() ?: 4).coerceAtLeast(1)
     val afternoonBoundary = (state.wakeupAfternoonFirstSec.toIntOrNull() ?: 5).coerceAtLeast(1)
     val morningRuleMax = morningBoundary
@@ -2167,7 +2169,6 @@ private fun WakeupCard(activity: MainActivity, state: SettingsComposeState) {
                     persistWakeupConfigNow()
                 },
             )
-            Spacer(modifier = Modifier.height(8.dp))
 
             SwitchPreference(
                 title = "下午自动叫醒",
@@ -2185,6 +2186,7 @@ private fun WakeupCard(activity: MainActivity, state: SettingsComposeState) {
                     persistWakeupConfigNow()
                 },
             )
+
             SwitchPreference(
                 title = "闹钟震动",
                 summary = "控制自动创建的系统闹钟是否震动",
@@ -2194,7 +2196,35 @@ private fun WakeupCard(activity: MainActivity, state: SettingsComposeState) {
                     persistWakeupConfigNow()
                 },
             )
+            
+            ArrowPreference(
+                title = "立即添加叫醒闹钟",
+                summary = "选择参照课表日期并添加匹配闹钟，不清理现有闹钟",
+                onClick = {
+                    manualTestDate = java.text.SimpleDateFormat(
+                        "yyyy-MM-dd",
+                        Locale.US,
+                    ).format(java.util.Date())
+                    showManualTestDatePicker = true
+                },
+            )
         }
+    }
+    if (showManualTestDatePicker) {
+        MiuixDatePickerDialog(
+            title = "选择参照课表日期",
+            initialDate = manualTestDate,
+            onDismiss = { showManualTestDatePicker = false },
+            onConfirm = { targetDate ->
+                activity.uiRequestManualWakeupTest(targetDate)
+                showManualTestDatePicker = false
+                Toast.makeText(
+                    activity,
+                    "已提交 $targetDate 的叫醒闹钟测试",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+        )
     }
     if (state.wakeupMorningEnabled) {
         PreferenceGroup(

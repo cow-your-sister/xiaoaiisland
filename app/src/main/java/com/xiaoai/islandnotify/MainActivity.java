@@ -52,6 +52,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String TARGET_SYSTEMUI = "com.android.systemui";
     private static final String TARGET_SYSTEMUI_PLUGIN = "miui.systemui.plugin";
     private static final String ACTION_RESCHEDULE_DAILY = "com.xiaoai.islandnotify.ACTION_RESCHEDULE_DAILY";
+    static final String ACTION_MANUAL_WAKEUP_TEST = "com.xiaoai.islandnotify.ACTION_MANUAL_WAKEUP_TEST";
     private static final String ALIAS = "com.xiaoai.islandnotify.MainActivityAlias";
     private static final String HINT_KEY_PREFIX = "hint_";
     private static final String BACKUP_SCHEMA = "com.xiaoai.islandnotify.config_backup";
@@ -196,6 +197,13 @@ public class MainActivity extends AppCompatActivity {
             sendBroadcast(reschedule);
         } catch (Throwable ignored) {
         }
+    }
+
+    void uiRequestManualWakeupTest(String targetDate) {
+        Intent request = new Intent(ACTION_MANUAL_WAKEUP_TEST);
+        request.setPackage(TARGET_VOICEASSIST);
+        request.putExtra("target_date", targetDate);
+        sendBroadcast(request);
     }
 
     void uiEnsureScopeForCourseDataSource(String source, Runnable onApproved) {

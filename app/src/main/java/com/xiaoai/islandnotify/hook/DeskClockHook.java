@@ -82,8 +82,11 @@ public class DeskClockHook {
     // ─────────────────────────────────────────────────────────────────────────
 
     private void handleSchedule(Context ctx, Intent intent, ClassLoader cl) {
-        // 1. 无论任何情况先删除旧闹钟
-        deletePreviousAlarms(ctx, cl);
+        boolean manualTest = intent.getBooleanExtra("manual_test", false);
+        if (!manualTest) {
+            // 1. 无论任何情况先删除旧闹钟
+            deletePreviousAlarms(ctx, cl);
+        }
 
         if (intent.getBooleanExtra("clear_only", false)) {
             XposedBridge.log(TAG + ": 叫醒闹钟已全部清除（clear_only）");
@@ -96,7 +99,8 @@ public class DeskClockHook {
             return;
         }
 
-        List<Long> createdIds = new ArrayList<>();
+        List<Long> createdIds = manualTest ? loadAlarmIds(ctx) : new ArrayList<>();
+        int createdCount = 0;
 
         try {
             // 统一走 CourseScheduleParser：presentWeek 由它按 startDate 现算，
@@ -114,10 +118,19 @@ public class DeskClockHook {
             // 学期外（已结束 / 未开始）忽略调休的周数覆盖，越界周不匹配任何课程，
             // 下面的循环自然找不到首节课，不会创建任何闹钟。
             boolean outOfTerm = parsed.isTermEnded() || parsed.isTermNotStarted();
-            if (weekOvr > 0 && !outOfTerm) currentWeek = weekOvr;
-            if (outOfTerm) {
+            if (manualTest) {
+                currentWeek = weekOvr;
+            } else if (weekOvr > 0 && !outOfTerm) {
+                currentWeek = weekOvr;
+            }
+            if (outOfTerm && !manualTest) {
                 XposedBridge.log(TAG + ": 学期外（推算第" + currentWeek + " 周 / 共 "
                         + parsed.totalWeek + " 周），不创建叫醒闹钟");
+            }
+            if (manualTest) {
+                XposedBridge.log(TAG + ": 手动叫醒测试参照日期="
+                        + intent.getStringExtra("manual_target_date")
+                        + " 星期=" + todayDay + " 第" + currentWeek + "周");
             }
 
             boolean morningEnabled   = intent.getBooleanExtra("morning_enabled",   false);
@@ -165,15 +178,17 @@ public class DeskClockHook {
                                 ac.set(java.util.Calendar.MINUTE,      minute);
                                 ac.set(java.util.Calendar.SECOND,      0);
                                 ac.set(java.util.Calendar.MILLISECOND, 0);
-                                if (ac.getTimeInMillis() > nowMs) {
+                                if (manualTest || ac.getTimeInMillis() > nowMs) {
                                     long id = createAlarm(ctx, cl, hour, minute,
                                             "课程提醒：" + morningName, alarmVibrate);
-                                    if (id > 0) createdIds.add(id);
+                                    if (id > 0) {
+                                        createdIds.add(id);
+                                        createdCount++;
+                                    }
                                 } else {
                                     XposedBridge.log(TAG + ": 上午叫醒时间已过 " + hour + ":" +
                                             String.format(java.util.Locale.getDefault(), "%02d", minute) + "，跳过");
                                 }
-                                break;
                             }
                         }
                     } catch (org.json.JSONException e) {
@@ -197,15 +212,17 @@ public class DeskClockHook {
                                 ac.set(java.util.Calendar.MINUTE,      minute);
                                 ac.set(java.util.Calendar.SECOND,      0);
                                 ac.set(java.util.Calendar.MILLISECOND, 0);
-                                if (ac.getTimeInMillis() > nowMs) {
+                                if (manualTest || ac.getTimeInMillis() > nowMs) {
                                     long id = createAlarm(ctx, cl, hour, minute,
                                             "课程提醒：" + afternoonName, alarmVibrate);
-                                    if (id > 0) createdIds.add(id);
+                                    if (id > 0) {
+                                        createdIds.add(id);
+                                        createdCount++;
+                                    }
                                 } else {
                                     XposedBridge.log(TAG + ": 下午叫醒时间已过 " + hour + ":" +
                                             String.format(java.util.Locale.getDefault(), "%02d", minute) + "，跳过");
                                 }
-                                break;
                             }
                         }
                     } catch (org.json.JSONException e) {
@@ -219,7 +236,8 @@ public class DeskClockHook {
         }
 
         storeAlarmIds(ctx, createdIds);
-        XposedBridge.log(TAG + ": 叫醒闹钟调度完成，共 " + createdIds.size() + " 个");
+        XposedBridge.log(TAG + ": 叫醒闹钟调度完成，本次新增 " + createdCount
+                + " 个（当前登记 " + createdIds.size() + " 个）");
     }
 
     // ─────────────────────────────────────────────────────────────────────────
