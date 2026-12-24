@@ -5,7 +5,7 @@ plugins {
 }
 
 // ── 自动迭代版本号 (yyyymmddxx 格式，纯数字) ───────────────────────────────────────────────
-// 版本信息存储在项目根目录 version.properties，Debug/Release使用独立计数
+// 版本信息存储在项目根目录 version.properties，Debug/CompactDebug 共用计数，Release独立计数
 
 // 获取当前日期
 def getDateStr() {
@@ -207,7 +207,7 @@ android {
             versionNameSuffix "_debug"
 
             applicationVariants.all { variant ->
-                if (variant.buildType.name == 'debug') {
+                if (variant.buildType.name == 'debug' || variant.buildType.name == 'compactDebug') {
                     variant.outputs.all {
                         def appName = "courseisland"
                         def versionName = variant.versionName
@@ -215,6 +215,15 @@ android {
                     }
                 }
             }
+        }
+        compactDebug {
+            initWith debug
+            matchingFallbacks = ['debug']
+            debuggable true
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
         }
     }
 
